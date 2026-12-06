@@ -26,4 +26,10 @@ describe('ollamaProvider chat', () => {
     expect(sent.messages).toHaveLength(2);
     expect(r.message).toBeUndefined();
   });
+  test('a chat reply with no message is an error, not an empty success', async () => {
+    const f = (async () => Response.json({ done: true })) as unknown as typeof fetch;
+    await expect(
+      ollamaProvider('http://o', 'm', f)({ caller: 'c', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'hi' }] } }, new AbortController().signal),
+    ).rejects.toThrow('no message');
+  });
 });

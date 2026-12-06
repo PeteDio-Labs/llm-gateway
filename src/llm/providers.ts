@@ -20,6 +20,8 @@ export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof
     });
     if (!res.ok) throw new Error(`ollama answered ${res.status}`);
     const j = (await res.json()) as { message?: Record<string, unknown> & { content?: string }; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
+    // A chat caller needs the message to tell a tool call from an empty answer, so a 200 without one is a failure.
+    if (c && !j.message) throw new Error('ollama answered 200 with no message');
     return { text: j.message?.content ?? '', ...(c && j.message ? { message: j.message } : {}), doneReason: j.done_reason, tokensIn: j.prompt_eval_count ?? 0, tokensOut: j.eval_count ?? 0 };
   };
 }

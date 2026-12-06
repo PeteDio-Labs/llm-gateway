@@ -60,7 +60,7 @@ const CHAT_MAX_BYTES = 200_000;
 export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
   const raw = await req.text();
-  if (raw.length > CHAT_MAX_BYTES) return Response.json({ error: "body over 200 KB" }, { status: 413 });
+  if (Buffer.byteLength(raw) > CHAT_MAX_BYTES) return Response.json({ error: "body over 200 KB" }, { status: 413 });
   let b: Record<string, unknown>;
   try {
     b = JSON.parse(raw) as Record<string, unknown>;
