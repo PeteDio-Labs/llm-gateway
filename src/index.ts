@@ -1,6 +1,7 @@
 import { createApp } from "./app";
 import { createJwksFetcher, createVerifier } from "./auth";
 import { ConfigError, loadConfig } from "./config";
+import { IDLE_TIMEOUT_SECONDS } from "./serve-options";
 import { getLlm } from "./llm/runtime";
 
 try {
@@ -23,7 +24,7 @@ try {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
-  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, fetch: createApp({ verifier, llm, checks }) });
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks }) });
   console.log(`listening on :${config.port}`);
 } catch (e) {
   if (!(e instanceof ConfigError)) throw e;
