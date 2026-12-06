@@ -156,4 +156,49 @@ describe("llm routes", () => {
     const u = await call(app, "/api/llm/usage", await token());
     expect(u.status).toBe(200);
   });
+  const chat = (app: ReturnType<typeof createApp>, body: unknown, auth = "Bearer tok") =>
+    app(new Request("http://x/v1/chat", { method: "POST", headers: { authorization: auth }, body: JSON.stringify(body) }));
+  const mkChat = () => {
+    const tracker = new Tracker({ line: () => {} });
+    const seen: unknown[] = [];
+    const gateway = new Gateway({
+      tracker,
+      haikuMonthlyCapUsd: 100,
+      providers: {
+        ollama: {
+          model: "m", concurrency: 1, usdPerMTokIn: 0, usdPerMTokOut: 0, timeoutMs: 500,
+          call: async (req) => { seen.push(req.chat); return { text: "", message: { role: "assistant", content: "", tool_calls: [{ function: { name: "t", arguments: {} } }] }, doneReason: "stop", tokensIn: 5, tokensOut: 1 }; },
+        },
+      },
+    });
+    return { app: createApp({ verifier, llm: { gateway, tracker, askToken: "tok", capUsd: 100 } }), tracker, seen };
+  };
+  const ok = { caller: "lab-agent", messages: [{ role: "user", content: "hi" }] };
+
+  test("chat refuses a wrong bearer, unknown fields, a model choice, and bad shapes", async () => {
+    const { app } = mkChat();
+    expect((await chat(app, ok, "Bearer no")).status).toBe(401);
+    expect((await chat(app, { ...ok, model: "other" })).status).toBe(400);
+    expect((await chat(app, { ...ok, messages: [] })).status).toBe(400);
+    expect((await chat(app, { ...ok, messages: ["x"] })).status).toBe(400);
+    expect((await chat(app, { ...ok, format: "xml" })).status).toBe(400);
+    expect((await chat(app, { ...ok, numCtx: 10 })).status).toBe(400);
+    expect((await chat(app, { ...ok, caller: "Bad Caller" })).status).toBe(400);
+  });
+  test("chat refuses an oversized body", async () => {
+    const { app } = mkChat();
+    expect((await chat(app, { ...ok, messages: [{ role: "user", content: "x".repeat(210_000) }] })).status).toBe(413);
+  });
+  test("chat passes messages and tools through, returns tool calls, and audits a tool-only reply", async () => {
+    const { app, tracker, seen } = mkChat();
+    const r = await chat(app, { ...ok, tools: [{ type: "function", function: { name: "t" } }], numCtx: 8192 });
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as { toolCalls: Array<{ function: { name: string } }>; tokensIn: number };
+    expect(j.toolCalls[0].function.name).toBe("t");
+    expect(j.tokensIn).toBe(5);
+    expect(seen[0]).toMatchObject({ messages: ok.messages, numCtx: 8192 });
+    const rec = tracker.calls()[0];
+    expect(rec.caller).toBe("lab-agent");
+    expect(rec.responseHash).not.toBe("");
+  });
 });

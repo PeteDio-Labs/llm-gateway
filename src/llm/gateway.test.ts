@@ -63,3 +63,17 @@ describe('gateway', () => {
     expect((await g.ask({ caller: 't', provider: 'haiku', prompt: 'p' })).record.result).toBe('error');
   });
 });
+
+describe('chat requests', () => {
+  test('a chat request on haiku is refused as an error record', async () => {
+    const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 0, tokensOut: 0 })) });
+    const r = await g.ask({ caller: 't', provider: 'haiku', prompt: '', chat: { messages: [{ role: 'user', content: 'hi' }] } });
+    expect(r.record.result).toBe('error');
+  });
+  test('the prompt hash covers the whole chat, so two chats differ', async () => {
+    const { g } = mk({ ollama: setup(async () => ({ text: 'x', tokensIn: 1, tokensOut: 1 })) });
+    const a = await g.ask({ caller: 't', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'a' }] } });
+    const b = await g.ask({ caller: 't', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'b' }] } });
+    expect(a.record.promptHash).not.toBe(b.record.promptHash);
+  });
+});

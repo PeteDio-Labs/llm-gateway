@@ -29,6 +29,9 @@ export interface GatewayOptions {
 export interface AskResult {
   ok: boolean;
   text: string;
+  /** Ollama's reply message (tool_calls included) for a chat request. */
+  message?: Record<string, unknown>;
+  doneReason?: string;
   record: CallRecord;
 }
 
@@ -52,14 +55,16 @@ export class Gateway {
       caller: req.caller,
       provider: req.provider,
       model: setup?.model ?? 'unconfigured',
-      promptHash: sha(`${req.system ?? ''}\u0000${req.prompt}`),
-      promptChars: req.prompt.length + (req.system?.length ?? 0),
+      promptHash: sha(req.chat ? JSON.stringify(req.chat) : `${req.system ?? ''}\u0000${req.prompt}`),
+      promptChars: req.chat ? JSON.stringify(req.chat).length : req.prompt.length + (req.system?.length ?? 0),
     };
-    const finish = (result: CallResult, extra: Partial<CallRecord> = {}, text = ''): AskResult => {
+    const finish = (result: CallResult, extra: Partial<CallRecord> = {}, text = '', more: Pick<AskResult, 'message' | 'doneReason'> = {}): AskResult => {
+      // A chat reply that is only tool calls has no text, so the audit hashes the message instead.
+      const basis = text || (more.message ? JSON.stringify(more.message) : '');
       const record: CallRecord = {
         ...base,
-        responseHash: text ? sha(text) : '',
-        responseChars: text.length,
+        responseHash: basis ? sha(basis) : '',
+        responseChars: basis.length,
         tokensIn: 0,
         tokensOut: 0,
         costUsd: 0,
@@ -69,9 +74,10 @@ export class Gateway {
         ...extra,
       };
       this.o.tracker.record(record);
-      return { ok: result === 'ok', text, record };
+      return { ok: result === 'ok', text, record, ...more };
     };
 
+    if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
     if (!setup) return finish('error', { error: `provider ${req.provider} is not configured` });
     if (req.provider === 'haiku' && this.o.tracker.monthSpend('haiku', now()) >= this.o.haikuMonthlyCapUsd) {
       return finish('budget_blocked', { error: `haiku spend reached the $${this.o.haikuMonthlyCapUsd} monthly cap` });
@@ -87,7 +93,7 @@ export class Gateway {
         try {
           const r = await setup.call(req, ac.signal);
           const cost = (r.tokensIn * setup.usdPerMTokIn + r.tokensOut * setup.usdPerMTokOut) / 1_000_000;
-          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text);
+          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
           return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
