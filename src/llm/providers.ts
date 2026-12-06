@@ -3,6 +3,7 @@ import type { ProviderCall } from './types';
 /** Ollama /api/chat. `think:false`, because a thinking Qwen3 spends its output limit on reasoning (see lab/ollama.ts). */
 export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof fetch = fetch): ProviderCall {
   return async (req, signal) => {
+    const c = req.chat;
     const res = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
       method: 'POST',
       signal,
@@ -11,13 +12,17 @@ export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof
         model,
         stream: false,
         think: false,
-        options: { num_predict: req.maxTokens ?? 512 },
-        messages: [...(req.system ? [{ role: 'system', content: req.system }] : []), { role: 'user', content: req.prompt }],
+        ...(c?.format ? { format: c.format } : {}),
+        ...(c?.tools?.length ? { tools: c.tools } : {}),
+        options: { num_predict: req.maxTokens ?? 512, ...(c ? { temperature: 0, ...(c.numCtx ? { num_ctx: c.numCtx } : {}) } : {}) },
+        messages: c ? c.messages : [...(req.system ? [{ role: 'system', content: req.system }] : []), { role: 'user', content: req.prompt }],
       }),
     });
     if (!res.ok) throw new Error(`ollama answered ${res.status}`);
-    const j = (await res.json()) as { message?: { content?: string }; prompt_eval_count?: number; eval_count?: number };
-    return { text: j.message?.content ?? '', tokensIn: j.prompt_eval_count ?? 0, tokensOut: j.eval_count ?? 0 };
+    const j = (await res.json()) as { message?: Record<string, unknown> & { content?: string }; done_reason?: string; prompt_eval_count?: number; eval_count?: number };
+    // A chat caller needs the message to tell a tool call from an empty answer, so a 200 without one is a failure.
+    if (c && !j.message) throw new Error('ollama answered 200 with no message');
+    return { text: j.message?.content ?? '', ...(c && j.message ? { message: j.message } : {}), doneReason: j.done_reason, tokensIn: j.prompt_eval_count ?? 0, tokensOut: j.eval_count ?? 0 };
   };
 }
 

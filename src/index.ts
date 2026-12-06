@@ -22,7 +22,8 @@ try {
   const checks = {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
-  Bun.serve({ port: config.port, fetch: createApp({ verifier, llm, checks }) });
+  // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, fetch: createApp({ verifier, llm, checks }) });
   console.log(`listening on :${config.port}`);
 } catch (e) {
   if (!(e instanceof ConfigError)) throw e;

@@ -1,5 +1,5 @@
 import { AuthError, type Verifier } from "./auth";
-import { handleAsk, type Llm } from "./routes";
+import { handleAsk, handleChat, type Llm } from "./routes";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
 export type Checks = Record<string, () => Promise<boolean>>;
@@ -41,6 +41,8 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
 
     // Service callers (pete-bot, the explainer) cannot present an Access JWT, so /v1/ask has its own bearer.
     if (llm && pathname === "/v1/ask" && req.method === "POST") return handleAsk(req, llm);
+
+    if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
 
     // Everything else needs a verified Cloudflare Access JWT.
     try {

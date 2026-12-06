@@ -12,6 +12,16 @@ export interface LlmRequest {
   /** Lower runs first. Alerts use 0, background jobs use 5. */
   priority?: number;
   maxTokens?: number;
+  /** A chat-shaped request (Ollama only): messages, tools and a JSON format. When set, `prompt` is ignored. */
+  chat?: ChatInput;
+}
+
+/** What lab-agent's tool loop sends. Messages and tools are Ollama's own shapes, passed through untouched. */
+export interface ChatInput {
+  messages: Array<Record<string, unknown>>;
+  tools?: Array<Record<string, unknown>>;
+  format?: 'json';
+  numCtx?: number;
 }
 
 export type CallResult = 'ok' | 'error' | 'timeout' | 'budget_blocked' | 'queue_full';
@@ -38,6 +48,9 @@ export interface CallRecord {
 
 export interface ProviderReply {
   text: string;
+  /** Ollama's reply message, with any tool_calls, for a chat request. */
+  message?: Record<string, unknown>;
+  doneReason?: string;
   tokensIn: number;
   tokensOut: number;
 }
