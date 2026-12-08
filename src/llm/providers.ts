@@ -42,6 +42,7 @@ export function anthropicProvider(getKey: () => string | null, model: string, ef
     if (!apiKey) throw new Error('anthropic key is not loaded from Vault');
     const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      redirect: 'error',
       signal,
       headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({

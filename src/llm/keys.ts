@@ -67,7 +67,7 @@ export class VaultKeySource {
     if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) throw new VaultError('vault_unreachable', 'LLM_VAULT_ADDR must be https unless it is loopback');
     const f = this.o.fetchImpl ?? fetch;
     const tls = this.o.caPem ? { tls: { ca: this.o.caPem } } : {};
-    return f(`${this.o.addr.replace(/\/$/, '')}/v1/${path}`, { ...init, signal: AbortSignal.timeout(5000), ...tls } as RequestInit);
+    return f(`${this.o.addr.replace(/\/$/, '')}/v1/${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000), ...tls } as RequestInit);
   }
 
   private cached: { token: string; until: number } | null = null;
@@ -81,7 +81,8 @@ export class VaultKeySource {
         body: JSON.stringify({ role_id: await this.read(this.o.roleIdFile), secret_id: await this.read(this.o.secretIdFile) }),
       });
       if (res.status === 503) throw new VaultError('vault_sealed', 'vault is sealed');
-      if (!res.ok) throw new VaultError('vault_denied', `approle login answered ${res.status}`);
+      if (res.status === 400 || res.status === 401 || res.status === 403) throw new VaultError('vault_denied', `approle login answered ${res.status}`);
+      if (!res.ok) throw new VaultError('vault_unreachable', `approle login answered ${res.status}`);
       const j = (await res.json()) as { auth?: { client_token?: string; lease_duration?: number } };
       if (!j.auth?.client_token) throw new VaultError('vault_denied', 'approle login returned no token');
       // Reuse the token for half its lease, so a denied read does not burn a new login every minute.
@@ -112,7 +113,7 @@ export class VaultKeySource {
   }
 
   /** Loads now, then retries every `retryMs` until a key is held, and refreshes every `refreshMs` after that. */
-  start(holder: KeyHolder, retryMs = 60_000, refreshMs = 6 * 3_600_000): () => void {
+  start(holder: KeyHolder, retryMs = 60_000, refreshMs = 10 * 60_000): () => void {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {

@@ -48,12 +48,11 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   };
   let source: VaultKeySource | null = null;
   if (enabled) {
-    // Haiku gets no effort field unless LLM_ANTHROPIC_EFFORT is set, because its support is not confirmed. Sonnet and Opus default to low.
-    const effortRaw = env.LLM_ANTHROPIC_EFFORT || '';
-    const effortSet = EFFORTS.includes(effortRaw) ? (effortRaw as Effort) : null;
+    const effortRaw = env.LLM_ANTHROPIC_EFFORT || 'low';
+    const effort = (EFFORTS.includes(effortRaw) ? effortRaw : 'low') as Effort;
     const tier = (name: 'HAIKU' | 'SONNET' | 'OPUS', model: string, usdIn: number, usdOut: number, concurrency: number, timeoutMs: number) => ({
       model: env[`LLM_${name}_MODEL`] || model,
-      call: anthropicProvider(holder.get, env[`LLM_${name}_MODEL`] || model, effortSet ?? (name === 'HAIKU' ? null : 'low')),
+      call: anthropicProvider(holder.get, env[`LLM_${name}_MODEL`] || model, effort),
       concurrency,
       usdPerMTokIn: num(env[`LLM_${name}_USD_PER_MTOK_IN`], usdIn),
       usdPerMTokOut: num(env[`LLM_${name}_USD_PER_MTOK_OUT`], usdOut),

@@ -69,6 +69,7 @@ export class LinkMonitor {
       try {
         const r = await f('https://api.anthropic.com/v1/models?limit=1', {
           signal: AbortSignal.timeout(5000),
+          redirect: 'error',
           headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
         });
         anthropic.connected = r.ok;

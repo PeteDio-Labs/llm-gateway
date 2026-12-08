@@ -106,7 +106,9 @@ export class Gateway {
           return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
-          const billed = e instanceof UsageError ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, costUsd: costUsd(setup, e.tokensIn, e.tokensOut) } : {};
+          // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.
+          const worst = timedOut && HOSTED.includes(req.provider) ? { tokensIn: Math.ceil(base.promptChars / 4), tokensOut: req.maxTokens ?? 1024 } : null;
+          const billed = worst ? { ...worst, costUsd: costUsd(setup, worst.tokensIn, worst.tokensOut) } : e instanceof UsageError ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, costUsd: costUsd(setup, e.tokensIn, e.tokensOut) } : {};
           return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);

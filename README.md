@@ -43,7 +43,7 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `LLM_VAULT_TOKEN_FILE`, or `LLM_VAULT_ROLE_ID_FILE` and `LLM_VAULT_SECRET_ID_FILE` | none | How the gateway authenticates to Vault: a token file, read on each attempt, or AppRole files. The deploy places the files. No credential is in the environment. |
 | `LLM_ANTHROPIC_VAULT_MOUNT`, `_PATH`, `_FIELD` | `kv`, `services/anthropic`, `api_key` | Where the key lives (KV v2). |
 | `LLM_ANTHROPIC_MONTHLY_CAP_USD` | 100 (`LLM_HAIKU_MONTHLY_CAP_USD` still works) | One cap for all hosted lanes together. |
-| `LLM_ANTHROPIC_EFFORT` | `low` for Sonnet and Opus, none for Haiku | `output_config.effort` on hosted calls. Thinking bills as output, so `low` keeps routine calls cheap. Haiku sends none unless you set this, because its support is unconfirmed. |
+| `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
 | `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
 
 ### The hosted key

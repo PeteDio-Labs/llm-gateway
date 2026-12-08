@@ -118,4 +118,19 @@ describe('chat requests', () => {
     expect(r.record.result).toBe('error');
     expect(r.record.costUsd).toBeCloseTo(1);
   });
+
+  test('reusing one requestId cannot dodge the cap', async () => {
+    const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })) }, 1.5);
+    const r = [];
+    for (let i = 0; i < 3; i++) r.push((await g.ask({ caller: 't', provider: 'haiku', prompt: 'a', requestId: 'same' })).record.result);
+    expect(r).toEqual(['ok', 'ok', 'budget_blocked']);
+  });
+
+  test('a hosted timeout charges the worst case', async () => {
+    const { g } = mk({ haiku: setup((_r, signal) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')))), { timeoutMs: 20 }) });
+    const r = await g.ask({ caller: 't', provider: 'haiku', prompt: 'x'.repeat(400), maxTokens: 1000 });
+    expect(r.record.result).toBe('timeout');
+    expect(r.record.tokensOut).toBe(1000);
+    expect(r.record.costUsd).toBeGreaterThan(0);
+  });
 });

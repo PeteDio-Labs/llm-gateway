@@ -32,16 +32,17 @@ export class Tracker {
   constructor(private opts: TrackerOptions = {}) {}
 
   record(r: CallRecord): boolean {
+    // Spend counts every call that ran, even a replayed id, so reusing a requestId cannot dodge the cap.
+    if (r.costUsd > 0) {
+      const k = `${r.at.slice(0, 7)}|${r.provider}`;
+      this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
+    }
     if (this.seen.has(r.id) && r.result === 'ok') {
       const prior = this.ring.find((x) => x.id === r.id);
       if (prior?.result === 'ok') return false;
     }
     this.seen.add(r.id);
     this.ring.push(r);
-    if (r.costUsd > 0) {
-      const k = `${r.at.slice(0, 7)}|${r.provider}`;
-      this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
-    }
     const max = this.opts.ringSize ?? 2000;
     if (this.ring.length > max) this.ring.splice(0, this.ring.length - max);
     const line = JSON.stringify({ event: 'llm_call', ...r });
