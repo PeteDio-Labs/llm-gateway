@@ -97,6 +97,7 @@ export class LinkMonitor {
     try {
       const res = await (this.o.fetchImpl ?? fetch)(this.o.lokiUrl, {
         method: 'POST',
+        signal: AbortSignal.timeout(3000),
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ streams: [{ stream: { job: 'llm-gateway', event: 'link_status' }, values: [[String(BigInt(nowMs) * 1_000_000n), line]] }] }),
       });
@@ -112,8 +113,18 @@ export class LinkMonitor {
 
   start(): () => void {
     const every = this.o.intervalMs ?? 60_000;
-    void this.probe();
-    const t = setInterval(() => void this.probe(), every);
+    let running = false;
+    const run = async () => {
+      if (running) return;
+      running = true;
+      try {
+        await this.probe();
+      } finally {
+        running = false;
+      }
+    };
+    void run();
+    const t = setInterval(() => void run(), every);
     return () => clearInterval(t);
   }
 }

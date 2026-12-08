@@ -27,6 +27,8 @@ export class Tracker {
   private ring: CallRecord[] = [];
   private seen = new Set<string>();
   private lokiFailures = 0;
+  /** Spend by month and provider. Unlike the ring it never evicts, so Ollama traffic cannot push hosted spend out. */
+  private spend = new Map<string, number>();
   constructor(private opts: TrackerOptions = {}) {}
 
   record(r: CallRecord): boolean {
@@ -36,6 +38,10 @@ export class Tracker {
     }
     this.seen.add(r.id);
     this.ring.push(r);
+    if (r.costUsd > 0) {
+      const k = `${r.at.slice(0, 7)}|${r.provider}`;
+      this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
+    }
     const max = this.opts.ringSize ?? 2000;
     if (this.ring.length > max) this.ring.splice(0, this.ring.length - max);
     const line = JSON.stringify({ event: 'llm_call', ...r });
@@ -82,10 +88,10 @@ export class Tracker {
     return { month, examined, ringSize: this.ring.length, lokiFailures: this.lokiFailures, by };
   }
 
-  /** Spend for one provider, or the sum over several, this month, from the records held. */
+  /** Spend for one provider, or the sum over several, this month. It resets when the process restarts. */
   monthSpend(provider: string | readonly string[], now = new Date()): number {
     const month = now.toISOString().slice(0, 7);
-    const set = new Set(typeof provider === 'string' ? [provider] : provider);
-    return this.ring.filter((r) => set.has(r.provider) && r.at.startsWith(month)).reduce((a, r) => a + r.costUsd, 0);
+    const list = typeof provider === 'string' ? [provider] : provider;
+    return list.reduce((a, p) => a + (this.spend.get(`${month}|${p}`) ?? 0), 0);
   }
 }

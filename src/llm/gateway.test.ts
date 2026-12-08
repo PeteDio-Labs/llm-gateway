@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Gateway, Tracker, costUsd, type ProviderSetup } from './index';
+import { UsageError } from './types';
 
 const setup = (call: ProviderSetup['call'], over: Partial<ProviderSetup> = {}): ProviderSetup => ({
   model: 'm', call, concurrency: 1, usdPerMTokIn: 1, usdPerMTokOut: 5, timeoutMs: 1000, ...over,
@@ -95,5 +96,26 @@ describe('chat requests', () => {
     const a = await g.ask({ caller: 't', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'a' }] } });
     const b = await g.ask({ caller: 't', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'b' }] } });
     expect(a.record.promptHash).not.toBe(b.record.promptHash);
+  });
+
+  test('hosted spend survives more than 2000 ollama records evicting the ring', async () => {
+    const tracker = new Tracker({ line: () => {}, ringSize: 5 });
+    const g = new Gateway({ tracker, hostedMonthlyCapUsd: 1, providers: { haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })), ollama: setup(async () => ({ text: 'x', tokensIn: 1, tokensOut: 1 }), { usdPerMTokIn: 0, usdPerMTokOut: 0 }) } });
+    await g.ask({ caller: 't', provider: 'haiku', prompt: 'a' });
+    for (let i = 0; i < 20; i++) await g.ask({ caller: 't', provider: 'ollama', prompt: String(i) });
+    expect((await g.ask({ caller: 't', provider: 'haiku', prompt: 'b' })).record.result).toBe('budget_blocked');
+  });
+
+  test('queued requests recheck the cap when they run', async () => {
+    const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })) }, 1);
+    const rs = await Promise.all([1, 2, 3].map((n) => g.ask({ caller: 't', provider: 'haiku', prompt: String(n) })));
+    expect(rs.map((r) => r.record.result)).toEqual(['ok', 'budget_blocked', 'budget_blocked']);
+  });
+
+  test('a provider error that billed tokens records the cost', async () => {
+    const { g } = mk({ haiku: setup(async () => { throw new UsageError('max_tokens', 1_000_000, 0); }) });
+    const r = await g.ask({ caller: 't', provider: 'haiku', prompt: 'a' });
+    expect(r.record.result).toBe('error');
+    expect(r.record.costUsd).toBeCloseTo(1);
   });
 });

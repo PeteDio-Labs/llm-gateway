@@ -58,4 +58,11 @@ export interface ProviderReply {
   tokensOut: number;
 }
 
+/** A provider failure that still billed tokens. The gateway records the cost, so a max_tokens stop is not free. */
+export class UsageError extends Error {
+  constructor(message: string, readonly tokensIn: number, readonly tokensOut: number) {
+    super(message);
+  }
+}
+
 export type ProviderCall = (req: LlmRequest, signal: AbortSignal) => Promise<ProviderReply>;

@@ -27,6 +27,23 @@ describe('KeyHolder', () => {
     expect(h.get()).toBe(KEY);
     expect(h.detail).toBe('sealed');
   });
+
+  test('a missing secret or a denied read clears the key', () => {
+    for (const st of ['secret_missing', 'vault_denied'] as const) {
+      const h = new KeyHolder(true);
+      h.set(KEY);
+      h.fail(st, 'gone');
+      expect(h.get()).toBeNull();
+      expect(h.state).toBe(st);
+    }
+  });
+
+  test('refuses a plain http Vault address that is not loopback', async () => {
+    const h = new KeyHolder(true);
+    await src(vaultFetch({}), { addr: 'http://vault:8200' }).load(h);
+    expect(h.state).toBe('vault_unreachable');
+    expect(h.detail).toContain('https');
+  });
 });
 
 describe('VaultKeySource', () => {

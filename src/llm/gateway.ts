@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { PriorityQueue, QueueFullError } from './queue';
 import { Tracker, callId, sha } from './tracker';
-import { HOSTED, type CallResult, type LlmRequest, type Provider, type ProviderCall, type CallRecord } from './types';
+import { HOSTED, UsageError, type CallResult, type LlmRequest, type Provider, type ProviderCall, type CallRecord } from './types';
 
 export interface ProviderSetup {
   model: string;
@@ -87,15 +87,17 @@ export class Gateway {
 
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
     if (!setup) return finish('error', { error: `provider ${req.provider} is not configured` });
-    if (HOSTED.includes(req.provider) && this.o.tracker.monthSpend(HOSTED, now()) >= this.o.hostedMonthlyCapUsd) {
-      return finish('budget_blocked', { error: `hosted spend reached the $${this.o.hostedMonthlyCapUsd} monthly cap` });
-    }
+    const overCap = () => HOSTED.includes(req.provider) && this.o.tracker.monthSpend(HOSTED, now()) >= this.o.hostedMonthlyCapUsd;
+    const capError = { error: `hosted spend reached the $${this.o.hostedMonthlyCapUsd} monthly cap` };
+    if (overCap()) return finish('budget_blocked', capError);
 
     const q = this.queues.get(req.provider)!;
     try {
       return await q.add(req.priority ?? 5, async () => {
         const started = Date.now();
         const queueMs = started - enqueued;
+        // Requests queued before any of them spent anything all passed the first check, so check again at run time.
+        if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), setup.timeoutMs);
         try {
@@ -104,7 +106,8 @@ export class Gateway {
           return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
-          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
+          const billed = e instanceof UsageError ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, costUsd: costUsd(setup, e.tokensIn, e.tokensOut) } : {};
+          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
         }

@@ -25,9 +25,16 @@ export class KeyHolder {
     this.detail = '';
     this.loadedAt = now.toISOString();
   }
-  /** A failed read keeps a key already loaded, so a nightly seal does not take the lane down. */
+  /**
+   * A sealed or unreachable Vault keeps a key already loaded, so the nightly seal does not take the lane down.
+   * A missing secret or a denied read means someone removed the key or the access on purpose, so the key goes.
+   */
   fail(state: Exclude<KeyState, 'off' | 'pending' | 'loaded'>, detail: string): void {
-    if (!this.key) this.state = state;
+    if (state === 'secret_missing' || state === 'vault_denied') {
+      this.key = null;
+      this.loadedAt = null;
+      this.state = state;
+    } else if (!this.key) this.state = state;
     this.detail = detail.slice(0, 200);
   }
 }
@@ -56,13 +63,18 @@ export class VaultKeySource {
   }
 
   private call(path: string, init: RequestInit): Promise<Response> {
+    const u = new URL(this.o.addr);
+    if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) throw new VaultError('vault_unreachable', 'LLM_VAULT_ADDR must be https unless it is loopback');
     const f = this.o.fetchImpl ?? fetch;
     const tls = this.o.caPem ? { tls: { ca: this.o.caPem } } : {};
     return f(`${this.o.addr.replace(/\/$/, '')}/v1/${path}`, { ...init, signal: AbortSignal.timeout(5000), ...tls } as RequestInit);
   }
 
+  private cached: { token: string; until: number } | null = null;
+
   private async token(): Promise<string> {
     if (this.o.tokenFile) return this.read(this.o.tokenFile);
+    if (this.cached && Date.now() < this.cached.until) return this.cached.token;
     if (this.o.roleIdFile && this.o.secretIdFile) {
       const res = await this.call('auth/approle/login', {
         method: 'POST',
@@ -70,8 +82,10 @@ export class VaultKeySource {
       });
       if (res.status === 503) throw new VaultError('vault_sealed', 'vault is sealed');
       if (!res.ok) throw new VaultError('vault_denied', `approle login answered ${res.status}`);
-      const j = (await res.json()) as { auth?: { client_token?: string } };
+      const j = (await res.json()) as { auth?: { client_token?: string; lease_duration?: number } };
       if (!j.auth?.client_token) throw new VaultError('vault_denied', 'approle login returned no token');
+      // Reuse the token for half its lease, so a denied read does not burn a new login every minute.
+      this.cached = { token: j.auth.client_token, until: Date.now() + ((j.auth.lease_duration ?? 0) * 1000) / 2 };
       return j.auth.client_token;
     }
     throw new VaultError('vault_denied', 'no token file or approle files are configured');
@@ -84,6 +98,7 @@ export class VaultKeySource {
       const res = await this.call(`${this.o.mount}/data/${this.o.path}`, { headers: { 'x-vault-token': token } });
       if (res.status === 503) throw new VaultError('vault_sealed', 'vault is sealed');
       if (res.status === 404) throw new VaultError('secret_missing', `no secret at ${this.o.mount}/${this.o.path}`);
+      if (res.status === 403 || res.status === 401) this.cached = null;
       if (res.status === 403 || res.status === 401) throw new VaultError('vault_denied', `vault answered ${res.status}`);
       if (!res.ok) throw new VaultError('vault_unreachable', `vault answered ${res.status}`);
       const j = (await res.json()) as { data?: { data?: Record<string, unknown> } };

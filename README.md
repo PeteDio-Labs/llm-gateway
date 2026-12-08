@@ -43,7 +43,7 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `LLM_VAULT_TOKEN_FILE`, or `LLM_VAULT_ROLE_ID_FILE` and `LLM_VAULT_SECRET_ID_FILE` | none | How the gateway authenticates to Vault: a token file, read on each attempt, or AppRole files. The deploy places the files. No credential is in the environment. |
 | `LLM_ANTHROPIC_VAULT_MOUNT`, `_PATH`, `_FIELD` | `kv`, `services/anthropic`, `api_key` | Where the key lives (KV v2). |
 | `LLM_ANTHROPIC_MONTHLY_CAP_USD` | 100 (`LLM_HAIKU_MONTHLY_CAP_USD` still works) | One cap for all hosted lanes together. |
-| `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
+| `LLM_ANTHROPIC_EFFORT` | `low` for Sonnet and Opus, none for Haiku | `output_config.effort` on hosted calls. Thinking bills as output, so `low` keeps routine calls cheap. Haiku sends none unless you set this, because its support is unconfirmed. |
 | `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
 
 ### The hosted key
@@ -62,4 +62,4 @@ Every minute the gateway probes Ollama (`/api/version`) and, when a key is loade
 
 `key` is one of `off`, `pending`, `loaded`, `vault_unreachable`, `vault_sealed`, `vault_denied`, `secret_missing`. `connected` is `null` when there is no key to probe, `false` when Anthropic refused the key or did not answer. `GET /api/llm/usage` returns the latest report as `links`.
 
-The ring buffer resets on restart, so the budget guard counts spend since the last start until it can read the month's total back from Loki.
+The hosted-spend counter never evicts, so Ollama traffic cannot push spend out, but it resets on restart. The budget guard counts spend since the last start until a follow-up reads the month's total back from Loki. A request that queued before the cap was reached is checked again when it runs, and a call that fails after billing tokens (a `max_tokens` stop) still records its cost.

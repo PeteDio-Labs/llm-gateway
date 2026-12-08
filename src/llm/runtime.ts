@@ -48,11 +48,12 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   };
   let source: VaultKeySource | null = null;
   if (enabled) {
-    const effortRaw = env.LLM_ANTHROPIC_EFFORT || 'low';
-    const effort = (EFFORTS.includes(effortRaw) ? effortRaw : 'low') as Effort;
+    // Haiku gets no effort field unless LLM_ANTHROPIC_EFFORT is set, because its support is not confirmed. Sonnet and Opus default to low.
+    const effortRaw = env.LLM_ANTHROPIC_EFFORT || '';
+    const effortSet = EFFORTS.includes(effortRaw) ? (effortRaw as Effort) : null;
     const tier = (name: 'HAIKU' | 'SONNET' | 'OPUS', model: string, usdIn: number, usdOut: number, concurrency: number, timeoutMs: number) => ({
       model: env[`LLM_${name}_MODEL`] || model,
-      call: anthropicProvider(holder.get, env[`LLM_${name}_MODEL`] || model, effort),
+      call: anthropicProvider(holder.get, env[`LLM_${name}_MODEL`] || model, effortSet ?? (name === 'HAIKU' ? null : 'low')),
       concurrency,
       usdPerMTokIn: num(env[`LLM_${name}_USD_PER_MTOK_IN`], usdIn),
       usdPerMTokOut: num(env[`LLM_${name}_USD_PER_MTOK_OUT`], usdOut),
@@ -63,7 +64,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     providers.sonnet = tier('SONNET', 'claude-sonnet-5-5', 2, 10, 2, 60_000);
     providers.opus = tier('OPUS', 'claude-opus-5-5', 4, 20, 1, 120_000);
     const addr = env.LLM_VAULT_ADDR || '';
-    const ca = env.LLM_VAULT_CACERT ? await Bun.file(env.LLM_VAULT_CACERT).text().catch(() => '') : '';
+    const ca = env.LLM_VAULT_CACERT ? await Bun.file(env.LLM_VAULT_CACERT).text() : '';
     source = new VaultKeySource({
       addr,
       mount: env.LLM_ANTHROPIC_VAULT_MOUNT || 'kv',
