@@ -1,5 +1,8 @@
 /** Shared shapes for the model queue and the call tracker (PET llm-gateway). */
-export type Provider = 'ollama' | 'haiku';
+export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus';
+
+/** The hosted lanes. They share one monthly cap, because they draw on one credit balance. */
+export const HOSTED: readonly Provider[] = ['haiku', 'sonnet', 'opus'];
 
 export interface LlmRequest {
   /** Who asked: a stable name such as `triage`, `incident-explainer`, `lab-agent`. */
@@ -53,6 +56,13 @@ export interface ProviderReply {
   doneReason?: string;
   tokensIn: number;
   tokensOut: number;
+}
+
+/** A provider failure that still billed tokens. The gateway records the cost, so a max_tokens stop is not free. */
+export class UsageError extends Error {
+  constructor(message: string, readonly tokensIn: number, readonly tokensOut: number) {
+    super(message);
+  }
 }
 
 export type ProviderCall = (req: LlmRequest, signal: AbortSignal) => Promise<ProviderReply>;

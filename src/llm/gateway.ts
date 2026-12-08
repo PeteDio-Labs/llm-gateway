@@ -1,12 +1,12 @@
 /**
  * The model gateway: every model request goes through `ask`. It queues the call per provider,
- * refuses a Haiku call that would pass the monthly budget, runs it under a deadline, and writes
+ * refuses a hosted call (Haiku, Sonnet, Opus) once the shared monthly budget is spent, runs it under a deadline, and writes
  * one tracker record whatever happened. A refusal is a record too, so the audit shows what did not run.
  */
 import { randomUUID } from 'node:crypto';
 import { PriorityQueue, QueueFullError } from './queue';
 import { Tracker, callId, sha } from './tracker';
-import type { CallResult, LlmRequest, Provider, ProviderCall, CallRecord } from './types';
+import { HOSTED, UsageError, type CallResult, type LlmRequest, type Provider, type ProviderCall, type CallRecord } from './types';
 
 export interface ProviderSetup {
   model: string;
@@ -15,14 +15,22 @@ export interface ProviderSetup {
   /** USD per million tokens. Ollama is 0. */
   usdPerMTokIn: number;
   usdPerMTokOut: number;
+  /** A request whose prompt is over `tokens` is priced at these rates instead. Haiku 5.5 has one. */
+  longPrompt?: { tokens: number; usdPerMTokIn: number; usdPerMTokOut: number };
   timeoutMs: number;
+}
+
+/** USD for one call. The long-prompt rates replace the base rates for the whole request. */
+export function costUsd(s: ProviderSetup, tokensIn: number, tokensOut: number): number {
+  const r = s.longPrompt && tokensIn > s.longPrompt.tokens ? s.longPrompt : s;
+  return (tokensIn * r.usdPerMTokIn + tokensOut * r.usdPerMTokOut) / 1_000_000;
 }
 
 export interface GatewayOptions {
   providers: Partial<Record<Provider, ProviderSetup>>;
   tracker: Tracker;
-  /** Monthly Haiku cap in USD. A call is refused once recorded spend reaches it. */
-  haikuMonthlyCapUsd: number;
+  /** Monthly cap in USD across every hosted lane. A call is refused once recorded spend reaches it. */
+  hostedMonthlyCapUsd: number;
   now?: () => Date;
 }
 
@@ -79,24 +87,29 @@ export class Gateway {
 
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
     if (!setup) return finish('error', { error: `provider ${req.provider} is not configured` });
-    if (req.provider === 'haiku' && this.o.tracker.monthSpend('haiku', now()) >= this.o.haikuMonthlyCapUsd) {
-      return finish('budget_blocked', { error: `haiku spend reached the $${this.o.haikuMonthlyCapUsd} monthly cap` });
-    }
+    const overCap = () => HOSTED.includes(req.provider) && this.o.tracker.monthSpend(HOSTED, now()) >= this.o.hostedMonthlyCapUsd;
+    const capError = { error: `hosted spend reached the $${this.o.hostedMonthlyCapUsd} monthly cap` };
+    if (overCap()) return finish('budget_blocked', capError);
 
     const q = this.queues.get(req.provider)!;
     try {
       return await q.add(req.priority ?? 5, async () => {
         const started = Date.now();
         const queueMs = started - enqueued;
+        // Requests queued before any of them spent anything all passed the first check, so check again at run time.
+        if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), setup.timeoutMs);
         try {
           const r = await setup.call(req, ac.signal);
-          const cost = (r.tokensIn * setup.usdPerMTokIn + r.tokensOut * setup.usdPerMTokOut) / 1_000_000;
+          const cost = costUsd(setup, r.tokensIn, r.tokensOut);
           return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
-          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
+          // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.
+          const worst = timedOut && HOSTED.includes(req.provider) ? { tokensIn: Math.ceil(base.promptChars / 4), tokensOut: req.maxTokens ?? 1024 } : null;
+          const billed = worst ? { ...worst, costUsd: costUsd(setup, worst.tokensIn, worst.tokensOut) } : e instanceof UsageError ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, costUsd: costUsd(setup, e.tokensIn, e.tokensOut) } : {};
+          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
         }

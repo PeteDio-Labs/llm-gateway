@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { Gateway, Tracker, type ProviderSetup } from './index';
+import { Gateway, Tracker, costUsd, type ProviderSetup } from './index';
+import { UsageError } from './types';
 
 const setup = (call: ProviderSetup['call'], over: Partial<ProviderSetup> = {}): ProviderSetup => ({
   model: 'm', call, concurrency: 1, usdPerMTokIn: 1, usdPerMTokOut: 5, timeoutMs: 1000, ...over,
@@ -7,7 +8,7 @@ const setup = (call: ProviderSetup['call'], over: Partial<ProviderSetup> = {}): 
 const mk = (providers: ConstructorParameters<typeof Gateway>[0]['providers'], cap = 100) => {
   const lines: string[] = [];
   const tracker = new Tracker({ line: (s) => lines.push(s) });
-  return { g: new Gateway({ providers, tracker, haikuMonthlyCapUsd: cap }), tracker, lines };
+  return { g: new Gateway({ providers, tracker, hostedMonthlyCapUsd: cap }), tracker, lines };
 };
 
 describe('gateway', () => {
@@ -64,6 +65,26 @@ describe('gateway', () => {
   });
 });
 
+describe('hosted lanes', () => {
+  test('one monthly cap covers haiku, sonnet and opus together', async () => {
+    const one = async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 });
+    const { g } = mk({ haiku: setup(one), sonnet: setup(one), opus: setup(one) }, 2);
+    expect((await g.ask({ caller: 't', provider: 'haiku', prompt: 'a' })).ok).toBe(true);
+    expect((await g.ask({ caller: 't', provider: 'sonnet', prompt: 'b' })).ok).toBe(true);
+    expect((await g.ask({ caller: 't', provider: 'opus', prompt: 'c' })).record.result).toBe('budget_blocked');
+  });
+  test('the local lane is never blocked by the hosted cap', async () => {
+    const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })), ollama: setup(async () => ({ text: 'y', tokensIn: 1, tokensOut: 1 }), { usdPerMTokIn: 0, usdPerMTokOut: 0 }) }, 1);
+    await g.ask({ caller: 't', provider: 'haiku', prompt: 'a' });
+    expect((await g.ask({ caller: 't', provider: 'ollama', prompt: 'b' })).ok).toBe(true);
+  });
+  test('Haiku 5.5 prices: $0.10 and $0.50 up to 100K prompt tokens, $0.50 and $2.50 above', () => {
+    const s = setup(async () => ({ text: '', tokensIn: 0, tokensOut: 0 }), { usdPerMTokIn: 0.1, usdPerMTokOut: 0.5, longPrompt: { tokens: 100_000, usdPerMTokIn: 0.5, usdPerMTokOut: 2.5 } });
+    expect(costUsd(s, 100_000, 100_000)).toBeCloseTo(0.01 + 0.05, 6);
+    expect(costUsd(s, 100_001, 100_000)).toBeCloseTo(0.0500005 + 0.25, 6);
+  });
+});
+
 describe('chat requests', () => {
   test('a chat request on haiku is refused as an error record', async () => {
     const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 0, tokensOut: 0 })) });
@@ -75,5 +96,41 @@ describe('chat requests', () => {
     const a = await g.ask({ caller: 't', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'a' }] } });
     const b = await g.ask({ caller: 't', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'b' }] } });
     expect(a.record.promptHash).not.toBe(b.record.promptHash);
+  });
+
+  test('hosted spend survives more than 2000 ollama records evicting the ring', async () => {
+    const tracker = new Tracker({ line: () => {}, ringSize: 5 });
+    const g = new Gateway({ tracker, hostedMonthlyCapUsd: 1, providers: { haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })), ollama: setup(async () => ({ text: 'x', tokensIn: 1, tokensOut: 1 }), { usdPerMTokIn: 0, usdPerMTokOut: 0 }) } });
+    await g.ask({ caller: 't', provider: 'haiku', prompt: 'a' });
+    for (let i = 0; i < 20; i++) await g.ask({ caller: 't', provider: 'ollama', prompt: String(i) });
+    expect((await g.ask({ caller: 't', provider: 'haiku', prompt: 'b' })).record.result).toBe('budget_blocked');
+  });
+
+  test('queued requests recheck the cap when they run', async () => {
+    const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })) }, 1);
+    const rs = await Promise.all([1, 2, 3].map((n) => g.ask({ caller: 't', provider: 'haiku', prompt: String(n) })));
+    expect(rs.map((r) => r.record.result)).toEqual(['ok', 'budget_blocked', 'budget_blocked']);
+  });
+
+  test('a provider error that billed tokens records the cost', async () => {
+    const { g } = mk({ haiku: setup(async () => { throw new UsageError('max_tokens', 1_000_000, 0); }) });
+    const r = await g.ask({ caller: 't', provider: 'haiku', prompt: 'a' });
+    expect(r.record.result).toBe('error');
+    expect(r.record.costUsd).toBeCloseTo(1);
+  });
+
+  test('reusing one requestId cannot dodge the cap', async () => {
+    const { g } = mk({ haiku: setup(async () => ({ text: 'x', tokensIn: 1_000_000, tokensOut: 0 })) }, 1.5);
+    const r = [];
+    for (let i = 0; i < 3; i++) r.push((await g.ask({ caller: 't', provider: 'haiku', prompt: 'a', requestId: 'same' })).record.result);
+    expect(r).toEqual(['ok', 'ok', 'budget_blocked']);
+  });
+
+  test('a hosted timeout charges the worst case', async () => {
+    const { g } = mk({ haiku: setup((_r, signal) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')))), { timeoutMs: 20 }) });
+    const r = await g.ask({ caller: 't', provider: 'haiku', prompt: 'x'.repeat(400), maxTokens: 1000 });
+    expect(r.record.result).toBe('timeout');
+    expect(r.record.tokensOut).toBe(1000);
+    expect(r.record.costUsd).toBeGreaterThan(0);
   });
 });

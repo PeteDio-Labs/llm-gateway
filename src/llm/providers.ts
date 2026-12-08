@@ -1,4 +1,4 @@
-import type { ProviderCall } from './types';
+import { UsageError, type ProviderCall } from './types';
 
 /** Ollama /api/chat. `think:false`, because a thinking Qwen3 spends its output limit on reasoning (see lab/ollama.ts). */
 export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof fetch = fetch): ProviderCall {
@@ -26,23 +26,37 @@ export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof
   };
 }
 
-/** Anthropic Messages API for Haiku. The key is passed in at call time and never logged. */
-export function haikuProvider(apiKey: string, model: string, fetchImpl: typeof fetch = fetch): ProviderCall {
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/**
+ * Anthropic Messages API for one hosted model (Haiku, Sonnet or Opus). The key comes from `getKey` at call
+ * time, so a key that arrives from Vault after startup is used without a restart, and it is never logged.
+ *
+ * Thinking is on for these models and bills as output, so each call sets `output_config.effort`, `low` by
+ * default. `max_tokens` covers thinking and the answer together. A reply with no text that stopped on
+ * `max_tokens` or `refusal` is an error and not an empty success.
+ */
+export function anthropicProvider(getKey: () => string | null, model: string, effort: Effort | null = 'low', fetchImpl: typeof fetch = fetch): ProviderCall {
   return async (req, signal) => {
+    const apiKey = getKey();
+    if (!apiKey) throw new Error('anthropic key is not loaded from Vault');
     const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      redirect: 'error',
       signal,
       headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({
         model,
-        max_tokens: req.maxTokens ?? 512,
+        max_tokens: req.maxTokens ?? 1024,
+        ...(effort ? { output_config: { effort } } : {}),
         ...(req.system ? { system: req.system } : {}),
         messages: [{ role: 'user', content: req.prompt }],
       }),
     });
     if (!res.ok) throw new Error(`anthropic answered ${res.status}`);
-    const j = (await res.json()) as { content?: Array<{ type: string; text?: string }>; usage?: { input_tokens?: number; output_tokens?: number } };
+    const j = (await res.json()) as { content?: Array<{ type: string; text?: string }>; stop_reason?: string; usage?: { input_tokens?: number; output_tokens?: number } };
     const text = (j.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
-    return { text, tokensIn: j.usage?.input_tokens ?? 0, tokensOut: j.usage?.output_tokens ?? 0 };
+    if (!text && (j.stop_reason === 'max_tokens' || j.stop_reason === 'refusal')) throw new UsageError(`anthropic stopped with ${j.stop_reason} and no text`, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0);
+    return { text, doneReason: j.stop_reason, tokensIn: j.usage?.input_tokens ?? 0, tokensOut: j.usage?.output_tokens ?? 0 };
   };
 }

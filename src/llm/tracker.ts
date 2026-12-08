@@ -27,9 +27,16 @@ export class Tracker {
   private ring: CallRecord[] = [];
   private seen = new Set<string>();
   private lokiFailures = 0;
+  /** Spend by month and provider. Unlike the ring it never evicts, so Ollama traffic cannot push hosted spend out. */
+  private spend = new Map<string, number>();
   constructor(private opts: TrackerOptions = {}) {}
 
   record(r: CallRecord): boolean {
+    // Spend counts every call that ran, even a replayed id, so reusing a requestId cannot dodge the cap.
+    if (r.costUsd > 0) {
+      const k = `${r.at.slice(0, 7)}|${r.provider}`;
+      this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
+    }
     if (this.seen.has(r.id) && r.result === 'ok') {
       const prior = this.ring.find((x) => x.id === r.id);
       if (prior?.result === 'ok') return false;
@@ -82,9 +89,10 @@ export class Tracker {
     return { month, examined, ringSize: this.ring.length, lokiFailures: this.lokiFailures, by };
   }
 
-  /** Spend for a provider this month, from the records held. */
-  monthSpend(provider: string, now = new Date()): number {
+  /** Spend for one provider, or the sum over several, this month. It resets when the process restarts. */
+  monthSpend(provider: string | readonly string[], now = new Date()): number {
     const month = now.toISOString().slice(0, 7);
-    return this.ring.filter((r) => r.provider === provider && r.at.startsWith(month)).reduce((a, r) => a + r.costUsd, 0);
+    const list = typeof provider === 'string' ? [provider] : provider;
+    return list.reduce((a, p) => a + (this.spend.get(`${month}|${p}`) ?? 0), 0);
   }
 }

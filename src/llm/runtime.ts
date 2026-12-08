@@ -1,44 +1,91 @@
 /**
- * The process-wide gateway, built once from the environment. Ollama is always on (the LAN
- * default). Haiku turns on only when ANTHROPIC_API_KEY is set; the key comes from Vault at
- * deploy time and is never logged. Prices are USD per million tokens and come from env so a
- * price change is a config change: verify them against Anthropic's pricing page before trusting the budget.
+ * The process-wide gateway, built once from the environment. Ollama is always on (the LAN default).
+ * The hosted lanes (Haiku, Sonnet, Opus) are behind one flag, LLM_ANTHROPIC_ENABLED. With it on, the gateway
+ * reads the Anthropic key from Vault (keys.ts) and keeps retrying while Vault is sealed. With it off, nothing
+ * hosted is configured, and an ANTHROPIC_API_KEY in the environment is ignored. Prices are USD per million tokens
+ * from Anthropic's pricing page (read 2026-12-08), and env can override them.
  */
 import { Gateway } from './gateway';
 import { Tracker } from './tracker';
-import { haikuProvider, ollamaProvider } from './providers';
+import { anthropicProvider, ollamaProvider, type Effort } from './providers';
+import { KeyHolder, VaultKeySource } from './keys';
+import { LinkMonitor } from './links';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
   return v !== undefined && v !== '' && Number.isFinite(n) && n >= 0 ? n : d;
 };
+const flag = (v: string | undefined): boolean => ['1', 'true', 'on', 'yes'].includes((v ?? '').trim().toLowerCase());
+const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-let rt: { gateway: Gateway; tracker: Tracker } | null = null;
+export interface Runtime {
+  gateway: Gateway;
+  tracker: Tracker;
+  holder: KeyHolder;
+  links: LinkMonitor;
+  capUsd: number;
+  /** Starts the Vault key loader and the link monitor. Returns a stop function. */
+  start: () => () => void;
+}
 
-export function getLlm(env: NodeJS.ProcessEnv = process.env): { gateway: Gateway; tracker: Tracker } {
+let rt: Runtime | null = null;
+
+export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runtime> {
   if (rt) return rt;
   const tracker = new Tracker({ lokiUrl: env.LLM_LOKI_URL || undefined });
+  const ollamaUrl = env.LLM_OLLAMA_URL || 'http://192.168.50.246:11434';
+  const enabled = flag(env.LLM_ANTHROPIC_ENABLED);
+  const holder = new KeyHolder(enabled);
   const providers: ConstructorParameters<typeof Gateway>[0]['providers'] = {
     ollama: {
       model: env.LLM_OLLAMA_MODEL || 'qwen3:8b',
-      call: ollamaProvider(env.LLM_OLLAMA_URL || 'http://192.168.50.246:11434', env.LLM_OLLAMA_MODEL || 'qwen3:8b'),
+      call: ollamaProvider(ollamaUrl, env.LLM_OLLAMA_MODEL || 'qwen3:8b'),
       concurrency: 1,
       usdPerMTokIn: 0,
       usdPerMTokOut: 0,
       timeoutMs: num(env.LLM_OLLAMA_TIMEOUT_MS, 60_000),
     },
   };
-  if (env.ANTHROPIC_API_KEY) {
-    const model = env.LLM_HAIKU_MODEL || 'claude-haiku-5-5';
-    providers.haiku = {
-      model,
-      call: haikuProvider(env.ANTHROPIC_API_KEY, model),
-      concurrency: 2,
-      usdPerMTokIn: num(env.LLM_HAIKU_USD_PER_MTOK_IN, 1),
-      usdPerMTokOut: num(env.LLM_HAIKU_USD_PER_MTOK_OUT, 5),
-      timeoutMs: num(env.LLM_HAIKU_TIMEOUT_MS, 30_000),
-    };
+  let source: VaultKeySource | null = null;
+  if (enabled) {
+    const effortRaw = env.LLM_ANTHROPIC_EFFORT || 'low';
+    const effort = (EFFORTS.includes(effortRaw) ? effortRaw : 'low') as Effort;
+    const tier = (name: 'HAIKU' | 'SONNET' | 'OPUS', model: string, usdIn: number, usdOut: number, concurrency: number, timeoutMs: number) => ({
+      model: env[`LLM_${name}_MODEL`] || model,
+      call: anthropicProvider(holder.get, env[`LLM_${name}_MODEL`] || model, effort),
+      concurrency,
+      usdPerMTokIn: num(env[`LLM_${name}_USD_PER_MTOK_IN`], usdIn),
+      usdPerMTokOut: num(env[`LLM_${name}_USD_PER_MTOK_OUT`], usdOut),
+      timeoutMs: num(env[`LLM_${name}_TIMEOUT_MS`], timeoutMs),
+    });
+    // Haiku 5.5 charges more for a prompt over 100,000 tokens: $0.50 in and $2.50 out.
+    providers.haiku = { ...tier('HAIKU', 'claude-haiku-5-5', 0.1, 0.5, 2, 30_000), longPrompt: { tokens: 100_000, usdPerMTokIn: 0.5, usdPerMTokOut: 2.5 } };
+    providers.sonnet = tier('SONNET', 'claude-sonnet-5-5', 2, 10, 2, 60_000);
+    providers.opus = tier('OPUS', 'claude-opus-5-5', 4, 20, 1, 120_000);
+    const addr = env.LLM_VAULT_ADDR || '';
+    const ca = env.LLM_VAULT_CACERT ? await Bun.file(env.LLM_VAULT_CACERT).text() : '';
+    source = new VaultKeySource({
+      addr,
+      mount: env.LLM_ANTHROPIC_VAULT_MOUNT || 'kv',
+      path: env.LLM_ANTHROPIC_VAULT_PATH || 'services/anthropic',
+      field: env.LLM_ANTHROPIC_VAULT_FIELD || 'api_key',
+      tokenFile: env.LLM_VAULT_TOKEN_FILE || undefined,
+      roleIdFile: env.LLM_VAULT_ROLE_ID_FILE || undefined,
+      secretIdFile: env.LLM_VAULT_SECRET_ID_FILE || undefined,
+      caPem: ca || undefined,
+    });
+    if (!addr) holder.fail('vault_unreachable', 'LLM_VAULT_ADDR is not set');
   }
-  rt = { gateway: new Gateway({ providers, tracker, haikuMonthlyCapUsd: num(env.LLM_HAIKU_MONTHLY_CAP_USD, 100) }), tracker };
+  const capUsd = num(env.LLM_ANTHROPIC_MONTHLY_CAP_USD ?? env.LLM_HAIKU_MONTHLY_CAP_USD, 100);
+  const links = new LinkMonitor({ ollamaUrl, holder, lokiUrl: env.LLM_LOKI_URL || undefined });
+  const start = () => {
+    const stopKeys = source && env.LLM_VAULT_ADDR ? source.start(holder) : () => {};
+    const stopLinks = links.start();
+    return () => {
+      stopKeys();
+      stopLinks();
+    };
+  };
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, capUsd, start };
   return rt;
 }

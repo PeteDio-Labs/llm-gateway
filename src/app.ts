@@ -54,7 +54,7 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
         return Response.json({ examined: calls.length, calls });
       }
       if (llm && pathname === "/api/llm/usage") {
-        return Response.json({ ...llm.tracker.usage(), capUsd: llm.capUsd, queueDepth: llm.gateway.depth() });
+        return Response.json({ ...llm.tracker.usage(), capUsd: llm.capUsd, queueDepth: llm.gateway.depth(), links: llm.links?.() ?? null });
       }
     } catch (e) {
       if (e instanceof AuthError) return Response.json({ error: e.message }, { status: e.status });
