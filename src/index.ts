@@ -11,12 +11,13 @@ try {
     aud: config.accessAud,
     fetchJwks: createJwksFetcher(config.teamDomain),
   });
-  const { gateway, tracker } = getLlm();
+  const { gateway, tracker, links, capUsd, start } = await getLlm();
   const llm = {
     gateway,
     tracker,
     askToken: process.env.LLM_ASK_TOKEN ?? "",
-    capUsd: Number(process.env.LLM_HAIKU_MONTHLY_CAP_USD || 100),
+    capUsd,
+    links: () => links.last,
   };
   if (!llm.askToken) console.warn("LLM_ASK_TOKEN is not set: POST /v1/ask refuses every request");
   const ollamaUrl = (process.env.LLM_OLLAMA_URL || "http://192.168.50.246:11434").replace(/\/$/, "");
@@ -25,6 +26,7 @@ try {
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
   Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks }) });
+  start();
   console.log(`listening on :${config.port}`);
 } catch (e) {
   if (!(e instanceof ConfigError)) throw e;

@@ -130,7 +130,7 @@ describe("llm routes", () => {
     const tracker = new Tracker({ line: () => {} });
     const gateway = new Gateway({
       tracker,
-      haikuMonthlyCapUsd: 100,
+      hostedMonthlyCapUsd: 100,
       providers: { ollama: { model: "m", concurrency: 1, usdPerMTokIn: 0, usdPerMTokOut: 0, timeoutMs: 500, call: async () => ({ text: "hi", tokensIn: 3, tokensOut: 2 }) } },
     });
     return createApp({ verifier, llm: { gateway, tracker, askToken: "tok", capUsd: 100 } });
@@ -140,6 +140,19 @@ describe("llm routes", () => {
 
   test("ask refuses a wrong or missing bearer", async () => {
     expect((await ask(mk(), { caller: "t", provider: "ollama", prompt: "p" }, "Bearer no")).status).toBe(401);
+  });
+  test("ask accepts the hosted provider names and refuses a lane that is not configured", async () => {
+    const r = await ask(mk(), { caller: "t", provider: "sonnet", prompt: "p" });
+    expect(r.status).toBe(502);
+    expect(((await r.json()) as { record: { error: string } }).record.error).toContain("not configured");
+  });
+  test("usage reports the latest link status", async () => {
+    const tracker = new Tracker({ line: () => {} });
+    const gateway = new Gateway({ tracker, hostedMonthlyCapUsd: 100, providers: {} });
+    const status = { probed_at: "t", examined: 2, ollama: { up: true, ms: 1 }, anthropic: { enabled: true, key: "loaded", key_loaded_at: null, connected: true } } as const;
+    const app = createApp({ verifier, llm: { gateway, tracker, askToken: "tok", capUsd: 100, links: () => status as never } });
+    const u = (await (await call(app, "/api/llm/usage", await token())).json()) as { links: { anthropic: { connected: boolean } } };
+    expect(u.links.anthropic.connected).toBe(true);
   });
   test("ask refuses unknown fields and bad providers", async () => {
     expect((await ask(mk(), { caller: "t", provider: "ollama", prompt: "p", extra: 1 })).status).toBe(400);
@@ -163,7 +176,7 @@ describe("llm routes", () => {
     const seen: unknown[] = [];
     const gateway = new Gateway({
       tracker,
-      haikuMonthlyCapUsd: 100,
+      hostedMonthlyCapUsd: 100,
       providers: {
         ollama: {
           model: "m", concurrency: 1, usdPerMTokIn: 0, usdPerMTokOut: 0, timeoutMs: 500,

@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import type { Gateway, Tracker } from "./llm";
+import type { Gateway, LinkStatus, Tracker } from "./llm";
 
 export interface Llm {
   gateway: Gateway;
@@ -7,6 +7,8 @@ export interface Llm {
   /** Bearer for POST /v1/ask. Empty refuses every request. */
   askToken: string;
   capUsd: number;
+  /** The latest link report, or null before the first probe. */
+  links?: () => LinkStatus | null;
 }
 
 const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens"]);
@@ -31,7 +33,7 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   const unknown = Object.keys(b).filter((k) => !FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
   if (typeof b.caller !== "string" || !CALLER.test(b.caller)) return Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 });
-  if (b.provider !== "ollama" && b.provider !== "haiku") return Response.json({ error: "provider must be ollama or haiku" }, { status: 400 });
+  if (b.provider !== "ollama" && b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be ollama, haiku, sonnet or opus" }, { status: 400 });
   if (typeof b.prompt !== "string" || !b.prompt || b.prompt.length > 20_000) return Response.json({ error: "prompt must be 1-20000 chars" }, { status: 400 });
   if (b.system !== undefined && (typeof b.system !== "string" || b.system.length > 8_000)) return Response.json({ error: "system must be a string under 8000 chars" }, { status: 400 });
   if (b.requestId !== undefined && (typeof b.requestId !== "string" || b.requestId.length > 100)) return Response.json({ error: "requestId must be a string under 100 chars" }, { status: 400 });

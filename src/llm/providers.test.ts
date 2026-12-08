@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ollamaProvider } from './providers';
+import { anthropicProvider, ollamaProvider } from './providers';
 
 describe('ollamaProvider chat', () => {
   test('sends messages, tools, format and num_ctx, and returns the reply message', async () => {
@@ -31,5 +31,38 @@ describe('ollamaProvider chat', () => {
     await expect(
       ollamaProvider('http://o', 'm', f)({ caller: 'c', provider: 'ollama', prompt: '', chat: { messages: [{ role: 'user', content: 'hi' }] } }, new AbortController().signal),
     ).rejects.toThrow('no message');
+  });
+});
+
+describe('anthropicProvider', () => {
+  const req = { caller: 'c', provider: 'haiku', prompt: 'p', system: 's', maxTokens: 300 } as const;
+  test('sends the key from the holder, the effort, and only the text blocks come back', async () => {
+    let sent: Record<string, unknown> = {};
+    let headers: Record<string, string> = {};
+    const f = (async (_u: unknown, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      headers = init.headers as Record<string, string>;
+      return Response.json({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 7, output_tokens: 3 } });
+    }) as unknown as typeof fetch;
+    const r = await anthropicProvider(() => 'key-1', 'claude-haiku-5-5', 'low', f)(req, new AbortController().signal);
+    expect(r).toMatchObject({ text: 'hi', tokensIn: 7, tokensOut: 3 });
+    expect(sent).toMatchObject({ model: 'claude-haiku-5-5', max_tokens: 300, output_config: { effort: 'low' }, system: 's' });
+    expect(headers['x-api-key']).toBe('key-1');
+  });
+  test('no key yet is an error that names Vault and does not call Anthropic', async () => {
+    let called = false;
+    const f = (async () => { called = true; return Response.json({}); }) as unknown as typeof fetch;
+    await expect(anthropicProvider(() => null, 'm', 'low', f)(req, new AbortController().signal)).rejects.toThrow('Vault');
+    expect(called).toBe(false);
+  });
+  test('an empty reply that stopped on max_tokens or refusal is an error', async () => {
+    for (const stop of ['max_tokens', 'refusal']) {
+      const f = (async () => Response.json({ content: [{ type: 'thinking' }], stop_reason: stop, usage: {} })) as unknown as typeof fetch;
+      await expect(anthropicProvider(() => 'k', 'm', 'low', f)(req, new AbortController().signal)).rejects.toThrow(stop);
+    }
+  });
+  test('a non-200 is an error', async () => {
+    const f = (async () => new Response('', { status: 429 })) as unknown as typeof fetch;
+    await expect(anthropicProvider(() => 'k', 'm', 'low', f)(req, new AbortController().signal)).rejects.toThrow('429');
   });
 });

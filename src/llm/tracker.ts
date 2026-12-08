@@ -82,9 +82,10 @@ export class Tracker {
     return { month, examined, ringSize: this.ring.length, lokiFailures: this.lokiFailures, by };
   }
 
-  /** Spend for a provider this month, from the records held. */
-  monthSpend(provider: string, now = new Date()): number {
+  /** Spend for one provider, or the sum over several, this month, from the records held. */
+  monthSpend(provider: string | readonly string[], now = new Date()): number {
     const month = now.toISOString().slice(0, 7);
-    return this.ring.filter((r) => r.provider === provider && r.at.startsWith(month)).reduce((a, r) => a + r.costUsd, 0);
+    const set = new Set(typeof provider === 'string' ? [provider] : provider);
+    return this.ring.filter((r) => set.has(r.provider) && r.at.startsWith(month)).reduce((a, r) => a + r.costUsd, 0);
   }
 }

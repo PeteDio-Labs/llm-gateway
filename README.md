@@ -25,21 +25,41 @@ Deploy is not part of the template. Add it when the app has a host, modeled on p
 
 ## The model gateway (`src/llm/`)
 
-Every model request goes through `Gateway.ask`. It queues per provider (lower `priority` runs first), refuses a Haiku call once recorded spend reaches `LLM_HAIKU_MONTHLY_CAP_USD` (default 100), applies a deadline, and writes one audit record whatever the result, refusals included. A record holds the id, caller, model, prompt and response hashes, tokens, cost, queue and run time, and result. It never holds text. The id hashes the caller and `requestId`, so a replay carries the same id. Records go to a ring buffer, to stdout as an `llm_call` JSON line, and to Loki when `LLM_LOKI_URL` is set.
+Every model request goes through `Gateway.ask`. It queues per provider (lower `priority` runs first), refuses a hosted call once recorded spend across Haiku, Sonnet and Opus reaches the monthly cap (default 100), applies a deadline, and writes one audit record whatever the result, refusals included. A record holds the id, caller, model, prompt and response hashes, tokens, cost, queue and run time, and result. It never holds text. The id hashes the caller and `requestId`, so a replay carries the same id. Records go to a ring buffer, to stdout as an `llm_call` JSON line, and to Loki when `LLM_LOKI_URL` is set.
 
 | Route | Auth | Use |
 |---|---|---|
-| `POST /v1/ask` | bearer `LLM_ASK_TOKEN` (empty refuses all) | A service asks a model. Unknown fields are refused. 429 when the Haiku cap is reached. |
+| `POST /v1/ask` | bearer `LLM_ASK_TOKEN` (empty refuses all) | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
 | `POST /v1/chat` | bearer `LLM_ASK_TOKEN` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
 | `GET /api/llm/calls?limit=` | Access JWT | Recent audit records, with a count of records examined. |
 | `GET /api/llm/usage` | Access JWT | This month's calls, tokens and cost per model, the cap and queue depth. |
 
 | Variable | Default | Effect |
-|---|---|---|
+| --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
 | `LLM_BIND` | `127.0.0.1` | The listen address. The default keeps the service on the host. |
-| `ANTHROPIC_API_KEY` | unset | Turns on Haiku. Set from Vault at deploy time. |
-| `LLM_HAIKU_MODEL`, `LLM_HAIKU_USD_PER_MTOK_IN/OUT` | `claude-haiku-5-5`, 1 and 5 | Verify prices before you trust the budget. |
-| `LLM_HAIKU_MONTHLY_CAP_USD` | 100 | The guard. |
+| `LLM_ANTHROPIC_ENABLED` | off | Turns on the hosted lanes (`haiku`, `sonnet`, `opus`). With it on, the gateway reads the key from Vault. With it off, no hosted lane exists, and an `ANTHROPIC_API_KEY` in the environment is ignored. |
+| `LLM_VAULT_ADDR`, `LLM_VAULT_CACERT` | none | Vault's address and the PEM file of the CA that signed its certificate. |
+| `LLM_VAULT_TOKEN_FILE`, or `LLM_VAULT_ROLE_ID_FILE` and `LLM_VAULT_SECRET_ID_FILE` | none | How the gateway authenticates to Vault: a token file, read on each attempt, or AppRole files. The deploy places the files. No credential is in the environment. |
+| `LLM_ANTHROPIC_VAULT_MOUNT`, `_PATH`, `_FIELD` | `kv`, `services/anthropic`, `api_key` | Where the key lives (KV v2). |
+| `LLM_ANTHROPIC_MONTHLY_CAP_USD` | 100 (`LLM_HAIKU_MONTHLY_CAP_USD` still works) | One cap for all hosted lanes together. |
+| `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
+| `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
+
+### The hosted key
+
+With the flag on, the gateway starts without a key and asks Vault for it. Vault seals every night around 02:45, so a failed read is normal: the gateway keeps any key it already holds, records why the read failed, and retries every minute until it has one, then refreshes every six hours. Until a key loads, a hosted call returns an error record that names Vault. The key stays in memory. It is never logged, never in an audit record and never in a link report.
+
+### Link reports to Loki
+
+Every minute the gateway probes Ollama (`/api/version`) and, when a key is loaded, Anthropic (`/v1/models?limit=1`, which spends no tokens). It pushes a `link_status` event to Loki (`job="llm-gateway"`, `event="link_status"`) when either link or the key state changes, and at least every five minutes as a heartbeat, so a silent stream means a stopped gateway. A report names what it examined:
+
+```json
+{"event":"link_status","changed":false,"probed_at":"2026-12-08T10:00:00.000Z","examined":2,
+ "ollama":{"up":true,"ms":14},
+ "anthropic":{"enabled":true,"key":"loaded","key_loaded_at":"2026-12-08T09:58:01.000Z","connected":true,"ms":212}}
+```
+
+`key` is one of `off`, `pending`, `loaded`, `vault_unreachable`, `vault_sealed`, `vault_denied`, `secret_missing`. `connected` is `null` when there is no key to probe, `false` when Anthropic refused the key or did not answer. `GET /api/llm/usage` returns the latest report as `links`.
 
 The ring buffer resets on restart, so the budget guard counts spend since the last start until it can read the month's total back from Loki.

@@ -1,5 +1,7 @@
 export * from './types';
-export { Gateway, type ProviderSetup, type GatewayOptions, type AskResult } from './gateway';
+export { Gateway, costUsd, type ProviderSetup, type GatewayOptions, type AskResult } from './gateway';
 export { Tracker, callId, sha } from './tracker';
 export { PriorityQueue, QueueFullError } from './queue';
-export { ollamaProvider, haikuProvider } from './providers';
+export { ollamaProvider, anthropicProvider } from './providers';
+export { KeyHolder, VaultKeySource, type KeyState } from './keys';
+export { LinkMonitor, type LinkStatus } from './links';
