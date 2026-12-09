@@ -66,7 +66,7 @@ export interface ProviderReply {
 
 /** A provider failure that still billed tokens. The gateway records the cost, so a max_tokens stop is not free. */
 export class UsageError extends Error {
-  constructor(message: string, readonly tokensIn: number, readonly tokensOut: number) {
+  constructor(message: string, readonly tokensIn: number, readonly tokensOut: number, readonly cacheReadTokens = 0, readonly cacheWriteTokens = 0) {
     super(message);
   }
 }

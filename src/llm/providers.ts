@@ -57,7 +57,7 @@ export function anthropicProvider(getKey: () => string | null, model: string, ef
     if (!res.ok) throw new Error(`anthropic answered ${res.status}`);
     const j = (await res.json()) as { content?: Array<{ type: string; text?: string }>; stop_reason?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } };
     const text = (j.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
-    if (!text && (j.stop_reason === 'max_tokens' || j.stop_reason === 'refusal')) throw new UsageError(`anthropic stopped with ${j.stop_reason} and no text`, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0);
+    if (!text && (j.stop_reason === 'max_tokens' || j.stop_reason === 'refusal')) throw new UsageError(`anthropic stopped with ${j.stop_reason} and no text`, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0, j.usage?.cache_read_input_tokens ?? 0, j.usage?.cache_creation_input_tokens ?? 0);
     return {
       text,
       doneReason: j.stop_reason,

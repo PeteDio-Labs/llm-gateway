@@ -113,8 +113,13 @@ export class Gateway {
         } catch (e) {
           const timedOut = ac.signal.aborted;
           // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.
-          const worst = timedOut && HOSTED.includes(req.provider) ? { tokensIn: Math.ceil(base.promptChars / 4), tokensOut: req.maxTokens ?? 1024 } : null;
-          const billed = worst ? { ...worst, costUsd: costUsd(setup, worst.tokensIn, worst.tokensOut) } : e instanceof UsageError ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, costUsd: costUsd(setup, e.tokensIn, e.tokensOut) } : {};
+          // A first call may write the prompt to the cache at 125% of the input rate, so the worst case bills the prompt as a cache write.
+          const worst = timedOut && HOSTED.includes(req.provider) ? { tokensIn: 0, cacheWriteTokens: Math.ceil(base.promptChars / 4), tokensOut: req.maxTokens ?? 1024 } : null;
+          const billed = worst
+            ? { ...worst, costUsd: costUsd(setup, 0, worst.tokensOut, 0, worst.cacheWriteTokens) }
+            : e instanceof UsageError
+              ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, cacheReadTokens: e.cacheReadTokens, cacheWriteTokens: e.cacheWriteTokens, costUsd: costUsd(setup, e.tokensIn, e.tokensOut, e.cacheReadTokens, e.cacheWriteTokens) }
+              : {};
           return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
