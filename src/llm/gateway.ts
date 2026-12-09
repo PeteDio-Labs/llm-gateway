@@ -20,10 +20,14 @@ export interface ProviderSetup {
   timeoutMs: number;
 }
 
-/** USD for one call. The long-prompt rates replace the base rates for the whole request. */
-export function costUsd(s: ProviderSetup, tokensIn: number, tokensOut: number): number {
-  const r = s.longPrompt && tokensIn > s.longPrompt.tokens ? s.longPrompt : s;
-  return (tokensIn * r.usdPerMTokIn + tokensOut * r.usdPerMTokOut) / 1_000_000;
+/**
+ * USD for one call. The long-prompt rates replace the base rates for the whole request. Cache
+ * reads cost 10% of the input rate and cache writes 125% (5-minute cache). The long-prompt
+ * threshold counts the whole prompt: fresh, cached and written tokens together.
+ */
+export function costUsd(s: ProviderSetup, tokensIn: number, tokensOut: number, cacheRead = 0, cacheWrite = 0): number {
+  const r = s.longPrompt && tokensIn + cacheRead + cacheWrite > s.longPrompt.tokens ? s.longPrompt : s;
+  return (tokensIn * r.usdPerMTokIn + cacheRead * r.usdPerMTokIn * 0.1 + cacheWrite * r.usdPerMTokIn * 1.25 + tokensOut * r.usdPerMTokOut) / 1_000_000;
 }
 
 export interface GatewayOptions {
@@ -102,8 +106,10 @@ export class Gateway {
         const timer = setTimeout(() => ac.abort(), setup.timeoutMs);
         try {
           const r = await setup.call(req, ac.signal);
-          const cost = costUsd(setup, r.tokensIn, r.tokensOut);
-          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
+          const cacheRead = r.cacheReadTokens ?? 0;
+          const cacheWrite = r.cacheWriteTokens ?? 0;
+          const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
+          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
           // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.

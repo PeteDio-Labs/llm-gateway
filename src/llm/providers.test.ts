@@ -42,11 +42,11 @@ describe('anthropicProvider', () => {
     const f = (async (_u: unknown, init: RequestInit) => {
       sent = JSON.parse(String(init.body));
       headers = init.headers as Record<string, string>;
-      return Response.json({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 7, output_tokens: 3 } });
+      return Response.json({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 } });
     }) as unknown as typeof fetch;
     const r = await anthropicProvider(() => 'key-1', 'claude-haiku-5-5', 'low', f)(req, new AbortController().signal);
-    expect(r).toMatchObject({ text: 'hi', tokensIn: 7, tokensOut: 3 });
-    expect(sent).toMatchObject({ model: 'claude-haiku-5-5', max_tokens: 300, output_config: { effort: 'low' }, system: 's' });
+    expect(r).toMatchObject({ text: 'hi', tokensIn: 7, tokensOut: 3, cacheReadTokens: 5, cacheWriteTokens: 2 });
+    expect(sent).toMatchObject({ model: 'claude-haiku-5-5', max_tokens: 300, output_config: { effort: 'low' }, system: [{ type: 'text', text: 's', cache_control: { type: 'ephemeral' } }] });
     expect(headers['x-api-key']).toBe('key-1');
   });
   test('no key yet is an error that names Vault and does not call Anthropic', async () => {

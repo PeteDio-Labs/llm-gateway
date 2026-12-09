@@ -133,4 +133,11 @@ describe('chat requests', () => {
     expect(r.record.tokensOut).toBe(1000);
     expect(r.record.costUsd).toBeGreaterThan(0);
   });
+
+  test('prices cache reads at 10% and writes at 125% of the input rate', () => {
+    const s = setup(async () => ({ text: 'x', tokensIn: 0, tokensOut: 0 }), { usdPerMTokIn: 1, usdPerMTokOut: 5 });
+    expect(costUsd(s, 0, 0, 1_000_000, 0)).toBeCloseTo(0.1, 6);
+    expect(costUsd(s, 0, 0, 0, 1_000_000)).toBeCloseTo(1.25, 6);
+    expect(costUsd(s, 1_000_000, 0)).toBeCloseTo(1, 6);
+  });
 });
