@@ -49,14 +49,22 @@ export function anthropicProvider(getKey: () => string | null, model: string, ef
         model,
         max_tokens: req.maxTokens ?? 1024,
         ...(effort ? { output_config: { effort } } : {}),
-        ...(req.system ? { system: req.system } : {}),
+        // The system prompt is the stable prefix, so mark it cacheable. Under the model's minimum length this caches nothing and costs nothing.
+        ...(req.system ? { system: [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }] } : {}),
         messages: [{ role: 'user', content: req.prompt }],
       }),
     });
     if (!res.ok) throw new Error(`anthropic answered ${res.status}`);
-    const j = (await res.json()) as { content?: Array<{ type: string; text?: string }>; stop_reason?: string; usage?: { input_tokens?: number; output_tokens?: number } };
+    const j = (await res.json()) as { content?: Array<{ type: string; text?: string }>; stop_reason?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } };
     const text = (j.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
-    if (!text && (j.stop_reason === 'max_tokens' || j.stop_reason === 'refusal')) throw new UsageError(`anthropic stopped with ${j.stop_reason} and no text`, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0);
-    return { text, doneReason: j.stop_reason, tokensIn: j.usage?.input_tokens ?? 0, tokensOut: j.usage?.output_tokens ?? 0 };
+    if (!text && (j.stop_reason === 'max_tokens' || j.stop_reason === 'refusal')) throw new UsageError(`anthropic stopped with ${j.stop_reason} and no text`, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0, j.usage?.cache_read_input_tokens ?? 0, j.usage?.cache_creation_input_tokens ?? 0);
+    return {
+      text,
+      doneReason: j.stop_reason,
+      tokensIn: j.usage?.input_tokens ?? 0,
+      tokensOut: j.usage?.output_tokens ?? 0,
+      cacheReadTokens: j.usage?.cache_read_input_tokens ?? 0,
+      cacheWriteTokens: j.usage?.cache_creation_input_tokens ?? 0,
+    };
   };
 }

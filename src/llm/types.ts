@@ -42,6 +42,9 @@ export interface CallRecord {
   responseChars: number;
   tokensIn: number;
   tokensOut: number;
+  /** Prompt-cache tokens billed apart from `tokensIn`. Absent on records written before caching. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   costUsd: number;
   queueMs: number;
   latencyMs: number;
@@ -56,11 +59,14 @@ export interface ProviderReply {
   doneReason?: string;
   tokensIn: number;
   tokensOut: number;
+  /** Anthropic prompt-cache tokens. `tokensIn` excludes them. Absent means none. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 /** A provider failure that still billed tokens. The gateway records the cost, so a max_tokens stop is not free. */
 export class UsageError extends Error {
-  constructor(message: string, readonly tokensIn: number, readonly tokensOut: number) {
+  constructor(message: string, readonly tokensIn: number, readonly tokensOut: number, readonly cacheReadTokens = 0, readonly cacheWriteTokens = 0) {
     super(message);
   }
 }
